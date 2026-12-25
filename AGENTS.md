@@ -18,5 +18,3 @@ Instructions for AI coding agents working on tidyagents.
 - Never add a runtime dependency. Use Node built-ins only.
 - Prefer missing a finding over a false positive. Add a regression test for every false positive you fix in `test/lint.test.js`.
 - `fix` may only delete lines it is sure about. Anything uncertain is reported, not removed.
-- The scoring rules live in `src/scoring.js`.
-- Publish with `npm run <release>` or `npm run ship-it`.
