@@ -197,6 +197,7 @@ Add `--json` to feed the numbers into a dashboard.
 | `hidden-unicode`: characters you can't see but an agent reads. Tag characters, variation-selector runs and direction overrides can hide whole instructions (error); stray zero-width characters are usually left over from copy and paste (warn) | warn/error | no |
 | `shadowed`: an `AGENTS.md` next to a `CLAUDE.md` that never mentions it. Claude Code then reads only `CLAUDE.md`, so add `@AGENTS.md` to it | warn | no |
 | `no-agents-md`: a `.cursorrules` with no `AGENTS.md` at the repo root, so only Cursor gets those rules | info | no |
+| `drift`: an agent file that disagrees with the shared one in the same folder (`AGENTS.md` if there is one, else `CLAUDE.md`): npm in one and pnpm in the other, a different `Test:` or `Build:` command, or "always X" against "never X". Scoped rules, skills, `CLAUDE.local.md` and `AGENTS.override.md` may differ on purpose, so they are skipped | warn | no, you pick |
 | `blank-lines`: runs of blank lines | info | collapses them |
 
 Content inside code fences and YAML frontmatter is ignored except by `secret` and `hidden-unicode`, and table rows are ignored for duplicates and contradictions.
