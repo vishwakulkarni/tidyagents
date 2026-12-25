@@ -13,7 +13,7 @@ inputs:
     description: Folder to check.
     default: '.'
   comment:
-    description: On pull requests, comment with how the score changed. Needs `pull-requests: write`.
+    description: On pull requests, comment with how the score changed. Needs the pull-requests write permission.
     default: 'false'
   github-token:
     description: Token used to comment.
