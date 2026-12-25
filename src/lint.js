@@ -47,9 +47,14 @@ const VAGUE_MAX_WORDS = 8;
 
 const BULLET = /^\s*(?:[-*+]|\d+\.)\s+/;
 const CODE_SPAN = /`([^`\n]+)`/g;
-// Only npm and pnpm: `yarn run` and `bun run` also run binaries and files, not just scripts.
 // Script names start and end with a word character, so "-T" and "test:" (a prefix) are skipped.
 const RUN_SCRIPT = /\b(?:npm|pnpm) run (\w(?:[\w:.-]*\w)?)(?![\w:-])/g;
+// `yarn x` and `bun run x` also run binaries and files, so only names no binary has are checked:
+// ones with a colon (`test:unit`) and the usual script names.
+const YARN_BUN_SCRIPT = /^(?:yarn(?: run)?|bun run) (\w(?:[\w:.-]*\w)?)(?![^\s])/;
+const SCRIPT_ONLY_NAME = /:|^(?:build|check|dev|format|lint|start|test|typecheck)$/;
+const MAKEFILE = /^(?:GNUmakefile|[Mm]akefile|.+\.mk)$/;
+const JUSTFILE = /^(?:\.?justfile|.+\.just)$/i;
 // Paths outside the repo's files, or elided examples like `src/.../x`.
 const UNCHECKABLE_PATH = /^\.\.?\/|^\.git\/|\.\.\./;
 // Lines about files to create, examples or optional files name paths that needn't exist.
@@ -427,6 +432,12 @@ export function lintText(text, { fileDir, root, scripts, onDemand = false, skill
       const removable = BULLET.test(line) && workingRefs === 0 ? [i] : undefined;
       for (const name of missing) add('missing-script', 'error', i, `runs script "${name}", which is not in package.json`, removable);
     }
+    // Reported but never auto-removed: a runner can find commands in ways a file scan can't.
+    if (checkPaths) {
+      for (const { command, where } of missingCommands(line, scripts, root)) {
+        add('missing-script', 'error', i, `runs \`${command}\`, which is not in ${where}`);
+      }
+    }
 
     // Table rows repeat legitimately (shared headers like "| Rule | Do | Don't |").
     if (isHeading || /^\s*\|/.test(line)) return;
@@ -555,6 +566,82 @@ function readRepoScripts(root) {
   return repoScripts.get(root);
 }
 
+// Commands inside code spans whose script, make target or just recipe doesn't exist.
+function missingCommands(line, scripts, root) {
+  const missing = [];
+  for (const [, span] of line.matchAll(CODE_SPAN)) {
+    for (const command of span.split(/&&|\|\||[;|]/).map((c) => c.trim())) {
+      const script = scripts && command.match(YARN_BUN_SCRIPT)?.[1];
+      if (script && SCRIPT_ONLY_NAME.test(script) && !(script in scripts)) missing.push({ command, where: 'package.json' });
+
+      const [runner, ...args] = command.replace(/\s#.*$/, '').split(/\s+/);
+      if (runner !== 'make' && runner !== 'just') continue;
+      // Flags like `-C dir` and `-f file` pick another file. `just` passes later words to the recipe.
+      if (!args.length || args.some((arg) => arg.startsWith('-'))) continue;
+      const goals = args.filter((arg) => !arg.includes('='));
+      const names = repoTargets(root)[runner];
+      for (const name of runner === 'just' ? goals.slice(0, 1) : goals) {
+        if (!/^\w[\w-]*$/.test(name) || !names || names.has(name)) continue;
+        missing.push({ command: `${runner} ${name}`, where: runner === 'make' ? 'any Makefile' : 'any justfile' });
+      }
+    }
+  }
+  return missing;
+}
+
+// Every make target and just recipe in the repo, as an agent file may mean any folder's. null when
+// there is no such file, or when one builds names in a way only the tool itself can work out.
+const commandTargets = new Map();
+function repoTargets(root) {
+  if (!commandTargets.has(root)) {
+    commandTargets.set(root, {
+      make: readTargets(findFiles(root, (name) => MAKEFILE.test(name)), makeTargets),
+      just: readTargets(findFiles(root, (name) => JUSTFILE.test(name)), justRecipes),
+    });
+  }
+  return commandTargets.get(root);
+}
+
+function readTargets(paths, parse) {
+  if (!paths.length) return null;
+  const files = new Set(paths.map((path) => basename(path)));
+  const names = new Set();
+  for (const path of paths) {
+    const found = parse(readFileSync(path, 'utf8').replace(/\\\r?\n/g, ' '), files);
+    if (!found) return null;
+    for (const name of found) names.add(name);
+  }
+  return names;
+}
+
+function makeTargets(text, files) {
+  const names = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\t|^\s*#/.test(line)) continue;
+    // Optional includes (`-include .env`) hold settings; a required one we can't find may hold targets.
+    const include = line.match(/^\s*include\s+(.+?)\s*$/);
+    if (include && !include[1].split(/\s+/).every((p) => files.has(basename(p)) || /(^|\/)\.env[\w.]*$/.test(p))) return null;
+    if (/^\s*\$[({](?:eval|foreach|call)\b/.test(line)) return null;
+    const rule = line.match(/^ *([^\s:=#][^:=#]*?)\s*::?(?![:=])/);
+    if (!rule) continue;
+    if (/[%$]/.test(rule[1])) return null;
+    names.push(...rule[1].split(/\s+/));
+    // `.PHONY: test` names targets too, wherever their rules come from.
+    if (rule[1] === '.PHONY') names.push(...line.slice(line.indexOf(':') + 1).replace(/#.*$/, '').trim().split(/\s+/));
+  }
+  return names;
+}
+
+function justRecipes(text) {
+  if (/^(?:import|mod)\b/m.test(text)) return null;
+  const names = [];
+  for (const line of text.split(/\r?\n/)) {
+    const name = line.match(/^alias\s+([\w-]+)\s*:=/)?.[1] ?? line.match(/^@?([A-Za-z_][\w-]*)(?:\s[^:]*)?:(?!=)/)?.[1];
+    if (name) names.push(name);
+  }
+  return names;
+}
+
 // Copies that differ only in a line or two (usually the title) carry the same rules.
 function nearlySame(a, b) {
   const [x, y] = [splitLines(a), splitLines(b)];
@@ -605,7 +692,7 @@ export function overallScore(results) {
 // Lints every agent file in the repo (or the given files). Each call starts from fresh repo
 // caches, so editors and other long-running hosts see renames, new scripts and new files.
 export function lintRepo(root, files = null) {
-  for (const cache of [packages, trackedFiles, submodules, repoScripts]) cache.delete(root);
+  for (const cache of [packages, trackedFiles, submodules, repoScripts, commandTargets]) cache.delete(root);
   const results = (files ?? findAgentFiles(root)).map((file) => lintFile(file, root));
   return { score: overallScore(results), results };
 }

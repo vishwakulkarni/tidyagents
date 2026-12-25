@@ -187,6 +187,7 @@ Add `--json` to feed the numbers into a dashboard.
 | `missing-path` (links): a relative markdown link like `[guide](docs/guide.md)` to a file that is gone. Checked in `SKILL.md` too, against the skill's own folder | error | no |
 | `missing-import`: a Claude Code `@path/to/file.md` import that points nowhere, so nothing is loaded. Mentions like `@alice`, package scopes and `@~/` home paths are skipped | error | no |
 | `missing-script`: `npm run x` / `pnpm run x` where no `package.json` in the repo defines `x` | error | removes the bullet if nothing else in it works |
+| `missing-script` (other runners): `make x`, `just x`, `yarn x` or `bun run x` in backticks where no Makefile, justfile or `package.json` in the repo defines `x`. Makefiles that compute their target names are skipped, and so are `yarn` and `bun` names that could be a binary, like `yarn jest` | error | no |
 | `contradiction`: "always X" and "never X" in the same file | error | no, you pick |
 | `duplicate`: the same top-level bullet twice in one section, ignoring case and punctuation | warn | removes the repeat |
 | `vague`: short rules like "write clean code" an agent can't act on | warn | no |
