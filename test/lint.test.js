@@ -44,6 +44,20 @@ test('only checks paths whose top folder exists', () => {
   assert.deepEqual(rules(lint(text, root)), []);
 });
 
+test('checks node_modules paths only where the package is installed', () => {
+  const root = tempRepo({ 'web/node_modules/next/dist/server/lib/gen.js': '', 'web/AGENTS.md': '' });
+  const text = '- See `node_modules/next/dist/server/lib/gen.js`\n- See `node_modules/next/dist/server/gen.js`\n'
+    + '- See `node_modules/react/index.js` and `node_modules/@scope/pkg/x.js`\n';
+  const result = lintText(text, { fileDir: join(root, 'web'), root, scripts: null });
+  assert.deepEqual(result.issues.map((i) => [i.rule, i.line]), [['missing-path', 2]]);
+});
+
+test('words in a code span do not make a line about files to create', () => {
+  const root = tempRepo({ 'scripts/build.js': '' });
+  const result = lint('- Docs come from `scripts/generate-docs.js`\n- Outputs go to `scripts/out.js`\n', root);
+  assert.deepEqual(result.issues.map((i) => [i.rule, i.line]), [['missing-path', 1]]);
+});
+
 test('skips gitignored paths, files to create, examples and elided paths', () => {
   const root = tempRepo({ 'src/app.js': '', 'web/index.html': '', '.gitignore': 'dist/\n' });
   spawnSync('git', ['init', '-q'], { cwd: root });
