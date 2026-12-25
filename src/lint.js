@@ -51,9 +51,10 @@ const CODE_SPAN = /`([^`\n]+)`/g;
 // Script names start and end with a word character, so "-T" and "test:" (a prefix) are skipped.
 const RUN_SCRIPT = /\b(?:npm|pnpm) run (\w(?:[\w:.-]*\w)?)(?![\w:-])/g;
 // Paths outside the repo's files, or elided examples like `src/.../x`.
-const UNCHECKABLE_PATH = /^\.\.?\/|^\.git\/|^node_modules\/|\.\.\./;
+const UNCHECKABLE_PATH = /^\.\.?\/|^\.git\/|\.\.\./;
 // Lines about files to create, examples or optional files name paths that needn't exist.
-// Judged over the whole bullet or paragraph, since sentences wrap across lines.
+// Judged over the whole bullet or paragraph, since sentences wrap across lines, and only over its
+// prose: a file named `generate-docs.js` is not a line about generated files.
 const NOT_A_REFERENCE = /\be\.g\.|\b(create[sd]?|generated?|if present|if it exists|outputs?|log files?|writes? (?:to|into))\b/i;
 // "(`src/x.py` in getsentry/sentry)": a path in another repository.
 const OTHER_REPO = /\b(?:in|from)\s+(?:the\s+)?([\w-]+)\/[\w.-]+/g;
@@ -144,6 +145,7 @@ function normalize(line) {
 function pathExists(span, fileDir, root) {
   const bases = [fileDir, root];
   const path = span.replace(/^\.\//, '').replace(/\/$/, '');
+  if (path.startsWith('node_modules/')) return installedPathExists(path, fileDir, root);
   if (!/^[\w.\-/]+$/.test(path) || !path.includes('/') || UNCHECKABLE_PATH.test(path)) return null;
   const top = path.split('/')[0];
   // Exact case: on macOS `PostHog/posthog` would otherwise anchor on a `posthog/` folder.
@@ -154,6 +156,18 @@ function pathExists(span, fileDir, root) {
   if (anchored.some((base) => isGitIgnored(base, path) || inSubmodule(root, join(base, path)))) return null;
   // A path that exists inside each package (`.claude-plugin/plugin.json`) names a per-folder convention.
   return packageDirs(root).some((dir) => existsSync(join(dir, path))) ? null : false;
+}
+
+// `node_modules/next/dist/x.js` is only checkable where `next` is installed: a fresh clone or CI
+// before `npm install` has no node_modules. Like Node, look in the file's folder and each one up to the root.
+function installedPathExists(path, fileDir, root) {
+  const parts = path.split('/');
+  const pkg = parts.slice(0, parts[1]?.startsWith('@') ? 3 : 2).join('/');
+  if (!/^[\w.@\-/]+$/.test(path) || UNCHECKABLE_PATH.test(path) || pkg === path) return null;
+  for (let dir = resolve(fileDir); ; dir = dirname(dir)) {
+    if (isDir(join(dir, pkg))) return existsSync(join(dir, path));
+    if (dir === resolve(root) || dir === dirname(dir)) return null;
+  }
 }
 
 // Folders one and two levels below the root: where packages and plugins live.
@@ -378,7 +392,7 @@ export function lintText(text, { fileDir, root, scripts, onDemand = false, skill
 
     const isHeading = /^\s*#/.test(line);
     paragraph = isHeading || BULLET.test(line) ? line : `${paragraph} ${line}`;
-    const reference = !NOT_A_REFERENCE.test(paragraph) && !mentionsOtherRepo(line, fileDir, root);
+    const reference = !NOT_A_REFERENCE.test(paragraph.replace(CODE_SPAN, ' ')) && !mentionsOtherRepo(line, fileDir, root);
     if (isHeading || BOLD_LABEL.test(line) || (COLON_LABEL.test(line) && !BULLET.test(line))) seen = new Map();
 
     let workingRefs = 0;
