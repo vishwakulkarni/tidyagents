@@ -192,13 +192,15 @@ Add `--json` to feed the numbers into a dashboard.
 | `vague`: short rules like "write clean code" an agent can't act on | warn | no |
 | `size`: over 2,000 tokens (warn) or 4,000 (error), counting files pulled in with `@imports`. `SKILL.md` files and scoped rules (`paths`, `globs`, `applyTo`) load only when used, so 5,000 / 10,000 | warn/error | no |
 | `skill-frontmatter`: a `SKILL.md` with no `description`, unclosed frontmatter, a `name` outside the [Agent Skills spec](https://agentskills.io/specification) (lowercase, digits, hyphens, ≤64), or a description longer than the spec's 1,024 or Claude Code's 1,536-character listing | warn/error | no |
+| `secret`: an API key, access token or private key, such as an AWS, GitHub, Anthropic, OpenAI, Stripe or Slack key. Placeholders like `AKIA...EXAMPLE` are skipped, and the message never repeats the key | error | no, revoke the key first |
+| `hidden-unicode`: characters you can't see but an agent reads. Tag characters, variation-selector runs and direction overrides can hide whole instructions (error); stray zero-width characters are usually left over from copy and paste (warn) | warn/error | no |
 | `shadowed`: an `AGENTS.md` next to a `CLAUDE.md` that never mentions it. Claude Code then reads only `CLAUDE.md`, so add `@AGENTS.md` to it | warn | no |
 | `no-agents-md`: a `.cursorrules` with no `AGENTS.md` at the repo root, so only Cursor gets those rules | info | no |
 | `blank-lines`: runs of blank lines | info | collapses them |
 
-Content inside code fences and YAML frontmatter is ignored, and table rows are ignored for duplicates and contradictions.
+Content inside code fences and YAML frontmatter is ignored except by `secret` and `hidden-unicode`, and table rows are ignored for duplicates and contradictions.
 
-**Turning a rule off:** put an HTML comment above the line, or anywhere in the file for the whole file. List rules to silence only those; with none, all are silenced. Claude Code strips these comments before loading the file, so they cost no tokens.
+**Turning a rule off:** put an HTML comment above the line, or anywhere in the file for the whole file. List rules to silence only those; with none, all are silenced except `secret` and `hidden-unicode`, which must be named. Claude Code strips these comments before loading the file, so they cost no tokens.
 
 ```markdown
 <!-- tidyagents-disable-next-line missing-path -->
@@ -207,7 +209,7 @@ Content inside code fences and YAML frontmatter is ignored, and table rows are i
 <!-- tidyagents-disable-file vague, size -->
 ```
 
-**Scoring:** each file starts at 100 and loses 10 per error, 4 per warning and 1 per info. The repo score is the lowest file score.
+**Scoring:** each file starts at 100 and loses 10 per error, 4 per warning and 1 per info. A `secret` or `hidden-unicode` error drops the file straight to 0, so it fails any CI gate. The repo score is the lowest file score.
 
 **Fix safety:** `fix` only deletes lines, always shows them first, and never writes without `--yes` or a `y` at the prompt. If it's unsure, it flags instead of deleting.
 

@@ -83,6 +83,31 @@ const IMPORT_FILE = /\.(md|mdc|txt|json|ya?ml|toml)$/i;
 const IMPORT_MAX_DEPTH = 4;
 // <!-- tidyagents-disable-next-line rule ... --> and <!-- tidyagents-disable-file rule ... -->
 const SUPPRESS = /<!--\s*tidyagents-disable-(next-line|file)\b(.*?)-->/;
+// Characters that render as nothing, so a reviewer can't see what an agent reads. Tag characters and
+// long variation-selector runs can spell out whole instructions; direction overrides show text in
+// another order than the agent reads it. The rest are usually left over from copy and paste.
+const SMUGGLED = /[\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}\u202D\u202E]|[\uFE00-\uFE0F]{2,}/gu;
+const INVISIBLE = /[\u200B\u2060-\u2064\u202A-\u202C\u2066-\u2069\uFEFF]/gu;
+// Normal uses: flags of England, Scotland and Wales (tags after a black flag), variants of Han
+// characters, and zero-width spaces between words in scripts written without spaces.
+const VISIBLE_USE = /\u{1F3F4}[\u{E0020}-\u{E007E}]{1,7}\u{E007F}|\p{Script=Han}[\u{E0100}-\u{E01EF}]/gu;
+const NO_WORD_SPACES = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+// Only formats a provider issues with a fixed prefix, so ordinary text and hashes never match.
+const SECRETS = [
+  ['an AWS access key', /\b(?:AKIA|ASIA)[A-Z2-7]{16}\b/g],
+  ['a GitHub token', /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{80,})/g],
+  ['a GitLab token', /\bglpat-[\w-]{20,}/g],
+  ['an npm token', /\bnpm_[A-Za-z0-9]{36}\b/g],
+  ['an Anthropic API key', /\bsk-ant-[\w-]{40,}/g],
+  ['an OpenAI API key', /\bsk-(?:proj|svcacct|admin)-[\w-]{40,}/g],
+  ['a Stripe live key', /\b[sr]k_live_[A-Za-z0-9]{24,}/g],
+  ['a Slack token', /\bxox[abprs]-\d+-[\w-]{20,}/g],
+  ['a Google API key', /\bAIza[\w-]{35}(?![\w-])/g],
+];
+const PLACEHOLDER = /example|placeholder|your|x{5}|\*{3}|1234567|abcdefg/i;
+const PRIVATE_KEY = /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/;
+// A blanket disable comment doesn't cover these: a skill from elsewhere could carry one to hide them.
+const SECURITY_RULES = new Set(['secret', 'hidden-unicode']);
 // Agent Skills spec: lowercase letters, digits and single hyphens, at most 64 characters.
 const SKILL_NAME = /^[\p{Ll}\p{Lo}\p{Nd}]+(?:-[\p{Ll}\p{Lo}\p{Nd}]+)*$/u;
 const SKILL_DESCRIPTION_MAX = 1024;
@@ -349,6 +374,7 @@ export function lintText(text, { fileDir, root, scripts, onDemand = false, skill
   // Frontmatter is metadata, not instructions: line rules skip it.
   const fmEnd = frontmatterEnd(lines);
   for (let i = 0; i <= fmEnd; i++) fenced[i] = true;
+  lintSecurity(lines, add);
   if (skill) lintSkillFrontmatter(lines, fmEnd, add);
   const scoped = !skill && isScopedRule(path, fmEnd > 0 ? parseFrontmatter(lines, fmEnd) : {});
 
@@ -465,7 +491,9 @@ export function lintText(text, { fileDir, root, scripts, onDemand = false, skill
 
   const kept = suppress(issues, lines, fencedLines(lines));
   kept.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
-  const score = Math.max(0, 100 - kept.reduce((sum, issue) => sum + PENALTY[issue.severity], 0));
+  // A leaked key or hidden instructions fail any CI gate, however clean the rest of the file is.
+  const critical = kept.some((issue) => SECURITY_RULES.has(issue.rule) && issue.severity === 'error');
+  const score = critical ? 0 : Math.max(0, 100 - kept.reduce((sum, issue) => sum + PENALTY[issue.severity], 0));
   return { tokens, score, issues: kept, onDemand: onDemand || scoped };
 }
 
@@ -493,10 +521,34 @@ function suppress(issues, lines, fenced) {
     if (match[1] === 'file') fileRules.push(named);
     else lineRules.set(i + 2, named);
   });
-  const covers = (named, rule) => !named.length || named.includes(rule);
+  const covers = (named, rule) => (named.length ? named.includes(rule) : !SECURITY_RULES.has(rule));
   return issues.filter((issue) =>
     !fileRules.some((named) => covers(named, issue.rule)) &&
     !(lineRules.has(issue.line) && covers(lineRules.get(issue.line), issue.rule)));
+}
+
+// Reads every line, fenced code and frontmatter included, since agents do too. Messages never quote
+// the secret or the hidden text: they end up in CI logs and in front of other agents.
+function lintSecurity(lines, add) {
+  lines.forEach((line, i) => {
+    const text = (i === 0 ? line.replace(/^\uFEFF/, '') : line).replace(VISIBLE_USE, '');
+    const smuggled = [...(text.match(SMUGGLED) ?? []).join('')].length;
+    const invisible = NO_WORD_SPACES.test(text) ? 0 : (text.match(INVISIBLE) ?? []).length;
+    if (smuggled) {
+      add('hidden-unicode', 'error', i, `has ${smuggled} hidden character(s) that an agent reads but you can't see; check where this text came from, then retype the line`);
+    } else if (invisible) {
+      add('hidden-unicode', 'warn', i, `has ${invisible} zero-width or direction character(s), usually left over from copy and paste; retype the line`);
+    }
+
+    for (const [kind, pattern] of SECRETS) {
+      const real = [...line.matchAll(pattern)].some(([key]) => !PLACEHOLDER.test(key) && new Set(key).size >= 12);
+      if (real) add('secret', 'error', i, `contains what looks like ${kind}; revoke it and read it from the environment instead`);
+    }
+    // Docs often show the header alone, so a key only counts with its body on the next line.
+    if (PRIVATE_KEY.test(line) && /^\s*[A-Za-z0-9+/=]{40,}\s*$/.test(lines[i + 1] ?? '')) {
+      add('secret', 'error', i, 'contains what looks like a private key; revoke it and keep it out of the repo');
+    }
+  });
 }
 
 // Claude Code accepts a skill without frontmatter, but agents then guess when to use it,
