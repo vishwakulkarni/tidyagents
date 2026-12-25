@@ -68,6 +68,15 @@ const COLON_LABEL = /^(?![-*+]\s)[^\s|>#].*:[*_]*\s*$/;
 const NEGATIVE = /\b(never|dont|do not)\b/;
 const POSITIVE = /\b(always|must)\b/;
 const POLARITY_WORDS = /\b(always|never|must|should|not|do|dont|you|please)\b/g;
+// The file other agent files in the same folder are compared with: the first of these that exists.
+const CANONICAL_FILES = ['AGENTS.md', 'CLAUDE.md', '.claude/CLAUDE.md', 'GEMINI.md', '.github/copilot-instructions.md', '.cursorrules'];
+// Personal and override files differ from the shared one on purpose.
+const DELIBERATELY_DIFFERENT = new Set(['CLAUDE.local.md', 'AGENTS.override.md']);
+const PACKAGE_MANAGER = /^(npm|pnpm|yarn|bun) (?:add|build|ci|dev|i|install|lint|run|start|test)\b(?!.*\s(?:-g|--global)\b)/;
+// "Use pnpm, not `npm install`" names the command to avoid.
+const COMPARISON = /\b(?:not|never|don['’]?t|avoid|instead|rather|unlike|or)\b/i;
+// "- **Test**: `npm test`"
+const LABELED_COMMAND = /^\s*[-*+]\s+\**(build|format|install|lint|test|typecheck)s?\**\s*:\**\s*`([^`]+)`/i;
 // Markdown links and images: [text](target "title").
 const LINK = /!?\[[^\]]*\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g;
 // A target with a scheme (https:, mailto:), an anchor, or a placeholder is not a local file.
@@ -339,7 +348,7 @@ function fencedLines(lines) {
   });
 }
 
-export function lintText(text, { fileDir, root, scripts, onDemand = false, skill = onDemand, shadowedBy = null, cursorOnly = false, path = null }) {
+export function lintText(text, { fileDir, root, scripts, onDemand = false, skill = onDemand, shadowedBy = null, canonical = null, cursorOnly = false, path = null }) {
   const lines = splitLines(text);
   const fenced = fencedLines(lines);
   const issues = [];
@@ -359,6 +368,9 @@ export function lintText(text, { fileDir, root, scripts, onDemand = false, skill
   if (cursorOnly) {
     add('no-agents-md', 'info', null, 'only Cursor reads `.cursorrules`; move these rules to an `AGENTS.md` so other coding agents get them too');
   }
+
+  // A scoped rule may differ from the shared file on purpose: it covers one part of the repo.
+  if (canonical && !skill && !scoped) lintDrift(lines, canonical, add);
 
   // Skills and scoped rules load only when used, so they get a bigger budget than always-loaded files.
   const [warnAt, errorAt] = onDemand || scoped ? [SKILL_TOKENS_WARN, SKILL_TOKENS_ERROR] : [TOKENS_WARN, TOKENS_ERROR];
@@ -450,15 +462,13 @@ export function lintText(text, { fileDir, root, scripts, onDemand = false, skill
       else seen.set(key, i);
     }
 
-    const negative = NEGATIVE.test(norm);
-    if (!negative && !POSITIVE.test(norm)) return;
-    const subject = norm.replace(POLARITY_WORDS, ' ').replace(/\s+/g, ' ').trim();
-    if (subject.length < 8) return;
-    const other = polarity.get(subject);
-    if (other && other.negative !== negative) {
+    const rule = explicitRule(norm);
+    if (!rule) return;
+    const other = polarity.get(rule.subject);
+    if (other && other.negative !== rule.negative) {
       add('contradiction', 'error', i, `contradicts line ${other.index + 1}; keep one of them`);
     } else if (!other) {
-      polarity.set(subject, { negative, index: i });
+      polarity.set(rule.subject, { negative: rule.negative, index: i });
     }
   });
   flushBlanks();
@@ -467,6 +477,66 @@ export function lintText(text, { fileDir, root, scripts, onDemand = false, skill
   kept.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
   const score = Math.max(0, 100 - kept.reduce((sum, issue) => sum + PENALTY[issue.severity], 0));
   return { tokens, score, issues: kept, onDemand: onDemand || scoped };
+}
+
+// "always X" and "never X" share the subject "X" and differ in `negative`.
+function explicitRule(norm) {
+  const negative = NEGATIVE.test(norm);
+  if (!negative && !POSITIVE.test(norm)) return null;
+  const subject = norm.replace(POLARITY_WORDS, ' ').replace(/\s+/g, ' ').trim();
+  return subject.length < 8 ? null : { subject, negative };
+}
+
+// What a file tells an agent to do that another file could contradict. A package manager or labeled
+// command only counts when the file is consistent about it: two of them usually cover two packages.
+function statedFacts(lines) {
+  const fenced = fencedLines(lines);
+  const fmEnd = frontmatterEnd(lines);
+  const managers = new Map();
+  const commands = new Map();
+  const rules = new Map();
+  lines.forEach((line, i) => {
+    if (i <= fmEnd) return;
+    if (!COMPARISON.test(line.replace(CODE_SPAN, ' '))) {
+      const spans = fenced[i] ? [line.trim()] : [...line.matchAll(CODE_SPAN)].map(([, span]) => span);
+      for (const span of spans) {
+        const manager = span.match(PACKAGE_MANAGER)?.[1];
+        if (manager && !managers.has(manager)) managers.set(manager, i);
+      }
+    }
+    if (fenced[i]) return;
+    const labeled = line.match(LABELED_COMMAND);
+    if (labeled) {
+      const label = labeled[1].toLowerCase();
+      commands.set(label, commands.has(label) ? null : { command: labeled[2], index: i });
+    }
+    if (/^\s*[#|]/.test(line)) return;
+    const rule = explicitRule(normalize(line));
+    if (rule && !rules.has(rule.subject)) rules.set(rule.subject, { negative: rule.negative, index: i });
+  });
+  return { manager: managers.size === 1 ? [...managers][0] : null, commands, rules };
+}
+
+// `npm run test` and `pnpm test` run the same script.
+const scriptOf = (command) => command.replace(/^(?:npm|pnpm|yarn|bun) (?:run )?/, '').trim();
+
+function lintDrift(lines, canonical, add) {
+  const own = statedFacts(lines);
+  const shared = statedFacts(splitLines(canonical.text));
+  const at = (index) => `${canonical.file} line ${index + 1}`;
+  if (own.manager && shared.manager && own.manager[0] !== shared.manager[0]) {
+    add('drift', 'warn', own.manager[1], `uses ${own.manager[0]}, but ${at(shared.manager[1])} uses ${shared.manager[0]}; agents reading different files will disagree`);
+  }
+  for (const [label, mine] of own.commands) {
+    const theirs = shared.commands.get(label);
+    if (mine && theirs && scriptOf(mine.command) !== scriptOf(theirs.command)) {
+      add('drift', 'warn', mine.index, `the ${label} command is \`${mine.command}\`, but ${at(theirs.index)} says \`${theirs.command}\``);
+    }
+  }
+  for (const [subject, mine] of own.rules) {
+    const theirs = shared.rules.get(subject);
+    if (theirs && theirs.negative !== mine.negative) add('drift', 'warn', mine.index, `says the opposite of ${at(theirs.index)}; keep one of them`);
+  }
 }
 
 // Rule files load only for matching paths (Claude `paths`, Cursor `globs`, Copilot
@@ -579,6 +649,18 @@ function shadowingClaudeFile(path) {
   return claude.some(pointsHere) ? null : claude[0];
 }
 
+// The shared file for the folder an agent file covers: `.cursor/rules/x.mdc` covers the folder that
+// holds `.cursor`. Only one file is compared against, so each difference is reported once.
+function canonicalFile(path, root) {
+  if (DELIBERATELY_DIFFERENT.has(basename(path))) return null;
+  const folders = relative(root, dirname(resolve(path))).split(/[\\/]/).filter(Boolean);
+  const toolDir = folders.findIndex((name) => AGENT_DIRS.has(name));
+  const home = join(root, ...(toolDir === -1 ? folders : folders.slice(0, toolDir)));
+  const file = CANONICAL_FILES.find((name) => isFile(join(home, name)));
+  if (!file || realpathSync(join(home, file)) === realpathSync(path)) return null;
+  return { file, text: readFileSync(join(home, file), 'utf8') };
+}
+
 export function lintOptions(path, root) {
   const onDemand = basename(path) === 'SKILL.md';
   // Skills run inside whatever project uses them, so this repo's scripts don't apply.
@@ -586,6 +668,7 @@ export function lintOptions(path, root) {
     fileDir: dirname(path), root, path, onDemand,
     scripts: onDemand ? null : readRepoScripts(root),
     shadowedBy: shadowingClaudeFile(path),
+    canonical: onDemand ? null : canonicalFile(path, root),
     cursorOnly: basename(path) === '.cursorrules' && !isFile(join(root, 'AGENTS.md')),
   };
 }
