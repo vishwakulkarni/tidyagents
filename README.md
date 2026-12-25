@@ -113,7 +113,15 @@ Every engineer's agent reads the same instruction files at the start of every se
 
 1. Run `npx tidyagents` in your largest repo and fix what it finds.
 2. Add the [GitHub Action](#use-in-ci) with `min-score: 80` so new rot fails the pull request.
-3. Track it across repos with `--json`:
+3. See every repo on one page with `tidyagents report`:
+
+```bash
+npx tidyagents report ~/code
+```
+
+<p align="center"><img src="docs/report.jpg" alt="Report on sample data: 5 of 20 repos need work, a chart of each repo's score with a line at 80, and a bar chart of the most common issues" width="768"></p>
+
+Pass a folder of repos, or several repos by name. The report is a single HTML file that loads nothing from the internet, so you can open it offline or attach it to a message. It lists each repo's files and issues, so share it as you would the repos themselves. For your own dashboard, add `--json`, or track scores with a loop:
 
 ```bash
 for repo in */; do
@@ -128,6 +136,7 @@ tidyagents              # score every agent file and list issues
 tidyagents fix          # show a diff of safe fixes, ask, then apply
 tidyagents cost         # estimate what your agent files cost the team
 tidyagents compare main # show how scores changed since a branch or commit
+tidyagents report ~/code # write one HTML page scoring every repo in a folder
 tidyagents badge        # print a README badge for your score
 tidyagents init         # create a starter AGENTS.md
 ```
@@ -150,6 +159,7 @@ You can pass specific files, e.g. `npx tidyagents CLAUDE.md`. With no files, it 
 | `--devs <n>` | `cost`: people on the team (default 10) |
 | `--sessions <n>` | `cost`: agent sessions per person per day (default 10) |
 | `--price <usd>` | `cost`: dollars per million input tokens (default 2, Claude Sonnet 5.6 in December 2026) |
+| `--out <file>` | `report`: where to write the page (default `tidyagents-report.html`) |
 
 ### What your agent files cost
 

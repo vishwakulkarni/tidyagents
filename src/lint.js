@@ -832,6 +832,13 @@ export function lintRepo(root, files = null) {
   return { score: overallScore(results), results };
 }
 
+// Files at the root or in a root tool folder (`.claude/rules/x.md`) load in every session. Skills and
+// scoped rules load when used, and files in subfolders when an agent works there.
+export function loadsEverySession(r, root) {
+  const path = relative(root, resolve(r.path)).split('\\').join('/');
+  return !r.onDemand && (!path.includes('/') || path.startsWith('.'));
+}
+
 export function badgeMarkdown(score) {
   const color = score >= 90 ? 'brightgreen' : score >= 70 ? 'yellow' : score >= 50 ? 'orange' : 'red';
   return `![tidyagents](https://img.shields.io/badge/tidyagents-${score}%2F100-${color})`;

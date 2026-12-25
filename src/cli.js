@@ -1,13 +1,14 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import {
-  lintRepo, lintOptions, lintText, applyFixes, overallScore, badgeMarkdown, readScripts,
+  lintRepo, lintOptions, lintText, applyFixes, overallScore, badgeMarkdown, readScripts, loadsEverySession,
 } from './lint.js';
 import { compareRepo, compareMarkdown, change } from './compare.js';
+import { findRepos, scanRepos, reportHtml, writeReport } from './report.js';
 
-const COMMANDS = new Set(['check', 'fix', 'cost', 'compare', 'badge', 'init']);
+const COMMANDS = new Set(['check', 'fix', 'cost', 'compare', 'report', 'badge', 'init']);
 
 const HELP = `tidyagents: lint and tidy AI agent instruction files
 
@@ -16,6 +17,7 @@ Usage
   tidyagents fix [files...]       Show a diff of safe fixes, then apply them
   tidyagents cost [files...]      Estimate what the files cost your team in tokens
   tidyagents compare <commit>     Show how scores changed since a git commit
+  tidyagents report [folders...]  Write one HTML page scoring every repo in a folder
   tidyagents badge                Print README badge markdown for your score
   tidyagents init                 Create a starter AGENTS.md
 
@@ -28,6 +30,7 @@ Options
   --devs <n>        cost: people on the team (default 10)
   --sessions <n>    cost: agent sessions per person per day (default 10)
   --price <usd>     cost: dollars per million input tokens (default 2)
+  --out <file>      report: where to write the page (default tidyagents-report.html)
   -h, --help        Show this help
   -v, --version     Show version
 
@@ -119,14 +122,26 @@ function compare(ref, opts, root) {
   console.log(`\nScore since ${ref}: ${bold(change(result.before, result.after))}`);
 }
 
-const WORK_DAYS = 21;
-
-// Files at the root or in a root tool folder (`.claude/rules/x.md`) load in every session. Skills and
-// scoped rules load when used, and files in subfolders when an agent works there.
-function loadsEverySession(r, root) {
-  const path = relative(root, resolve(r.path)).split('\\').join('/');
-  return !r.onDemand && (!path.includes('/') || path.startsWith('.'));
+function report(folders, opts) {
+  for (const folder of folders) {
+    if (!existsSync(folder) || !statSync(folder).isDirectory()) throw new UsageError(`Folder not found: ${folder}`);
+  }
+  const paths = findRepos(folders);
+  if (!paths.length) throw new UsageError(`No git repos in ${folders.join(', ')}. Pass a repo or a folder of repos.`);
+  // Names the repo being read, so a slow one (say, files kept in the cloud) is easy to spot.
+  const progress = process.stderr.isTTY ? (text) => process.stderr.write(`\r\x1b[K${text}`) : () => {};
+  const repos = scanRepos(paths, (name) => progress(dim(`Checking ${name}`)));
+  progress('');
+  if (opts.format === 'json') return console.log(JSON.stringify({ repos }, null, 2));
+  const now = new Date();
+  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  if (!writeReport(opts.out, reportHtml(repos, { date, version: version() }))) {
+    throw new UsageError(`${opts.out} exists and is not a tidyagents report. Choose another file with --out.`);
+  }
+  console.log(`${green('✓')} Checked ${repos.length} repo(s). Open ${bold(opts.out)} in a browser.`);
 }
+
+const WORK_DAYS = 21;
 
 // Prices one load per session at the full input rate. Later turns re-read the file, usually at a
 // cheaper cached rate, so real spend is usually higher.
@@ -262,6 +277,8 @@ ${commandLines.join('\n')}
   console.log(`${green('✓')} Created AGENTS.md. Fill in the blanks, then run ${bold('tidyagents')}.`);
 }
 
+const version = () => JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
 export async function main(argv) {
   const { values: opts, positionals } = parseArgs({
     args: argv,
@@ -274,16 +291,14 @@ export async function main(argv) {
       devs: { type: 'string', default: '10' },
       sessions: { type: 'string', default: '10' },
       price: { type: 'string', default: '2' }, // Claude Sonnet 5.6 input, December 2026
+      out: { type: 'string', default: 'tidyagents-report.html' },
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
     },
   });
 
   if (opts.help) return console.log(HELP), 0;
-  if (opts.version) {
-    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-    return console.log(pkg.version), 0;
-  }
+  if (opts.version) return console.log(version()), 0;
 
   if (opts.json) opts.format = 'json';
   const command = COMMANDS.has(positionals[0]) ? positionals.shift() : 'check';
@@ -300,6 +315,7 @@ export async function main(argv) {
 
   const root = process.cwd();
   if (command === 'init') return init(root), 0;
+  if (command === 'report') return report(positionals.length ? positionals : ['.'], opts), 0;
   if (command === 'compare') {
     if (positionals.length !== 1) throw new UsageError('compare needs one commit or branch, like `tidyagents compare main`');
     return compare(positionals[0], opts, root), 0;
