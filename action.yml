@@ -12,6 +12,12 @@ inputs:
   working-directory:
     description: Folder to check.
     default: '.'
+  comment:
+    description: On pull requests, comment with how the score changed. Needs `pull-requests: write`.
+    default: 'false'
+  github-token:
+    description: Token used to comment.
+    default: ${{ github.token }}
 
 runs:
   using: composite
@@ -22,3 +28,12 @@ runs:
       env:
         MIN_SCORE: ${{ inputs.min-score }}
       run: node "$GITHUB_ACTION_PATH/bin/tidyagents.js" --min-score "$MIN_SCORE" --format github
+    - if: ${{ !cancelled() && inputs.comment == 'true' && github.event_name == 'pull_request' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        CHECK_DIR: ${{ inputs.working-directory }}
+      run: '"$GITHUB_ACTION_PATH/scripts/comment.sh"'

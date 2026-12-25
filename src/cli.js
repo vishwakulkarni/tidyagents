@@ -5,8 +5,9 @@ import { createInterface } from 'node:readline/promises';
 import {
   lintRepo, lintOptions, lintText, applyFixes, overallScore, badgeMarkdown, readScripts,
 } from './lint.js';
+import { compareRepo, compareMarkdown, change } from './compare.js';
 
-const COMMANDS = new Set(['check', 'fix', 'cost', 'badge', 'init']);
+const COMMANDS = new Set(['check', 'fix', 'cost', 'compare', 'badge', 'init']);
 
 const HELP = `tidyagents: lint and tidy AI agent instruction files
 
@@ -14,13 +15,15 @@ Usage
   tidyagents [check] [files...]   Score files and list issues (default)
   tidyagents fix [files...]       Show a diff of safe fixes, then apply them
   tidyagents cost [files...]      Estimate what the files cost your team in tokens
+  tidyagents compare <commit>     Show how scores changed since a git commit
   tidyagents badge                Print README badge markdown for your score
   tidyagents init                 Create a starter AGENTS.md
 
 Options
   --min-score <n>   Exit with code 1 if the score is below n (for CI)
   --json            Print check results as JSON
-  --format <name>   text (default), json, or github (inline PR annotations)
+  --format <name>   text (default), json, github (inline PR annotations),
+                    or markdown (compare only)
   -y, --yes         Apply fixes without asking
   --devs <n>        cost: people on the team (default 10)
   --sessions <n>    cost: agent sessions per person per day (default 10)
@@ -96,6 +99,24 @@ function check(results, opts) {
     console.log(`\nScore: ${scoreColor(score)(`${score}/100`)}${fixable ? `  ·  ${fixable} fixable, run ${bold('tidyagents fix')}` : ''}`);
   }
   return score;
+}
+
+function compare(ref, opts, root) {
+  let result;
+  try {
+    result = compareRepo(root, ref);
+  } catch (error) {
+    throw new UsageError(`Could not compare with ${ref}: ${error.message || 'no such commit'}`);
+  }
+  if (opts.format === 'json') return console.log(JSON.stringify(result, null, 2));
+  if (opts.format === 'markdown') return console.log(compareMarkdown(result));
+  for (const f of result.files) {
+    console.log(`\n${bold(f.file)}  ${change(f.before, f.after)}${f.fixed ? green(`  ${f.fixed} fixed`) : ''}`);
+    for (const issue of f.added) {
+      console.log(`  ${ICON[issue.severity]} ${dim((issue.line ? `line ${issue.line}` : 'file').padEnd(8))} ${issue.message}  ${dim(`[${issue.rule}]`)}`);
+    }
+  }
+  console.log(`\nScore since ${ref}: ${bold(change(result.before, result.after))}`);
 }
 
 const WORK_DAYS = 21;
@@ -265,9 +286,9 @@ export async function main(argv) {
   }
 
   if (opts.json) opts.format = 'json';
-  if (!['text', 'json', 'github'].includes(opts.format)) throw new UsageError('--format must be text, json or github');
-
   const command = COMMANDS.has(positionals[0]) ? positionals.shift() : 'check';
+  const formats = command === 'compare' ? ['text', 'json', 'markdown'] : ['text', 'json', 'github'];
+  if (!formats.includes(opts.format)) throw new UsageError(`--format must be ${formats.slice(0, -1).join(', ')} or ${formats.at(-1)}`);
   const minScore = opts['min-score'] === undefined ? null : Number(opts['min-score']);
   if (minScore !== null && !(minScore >= 0 && minScore <= 100)) throw new UsageError('--min-score must be a number from 0 to 100');
 
@@ -279,6 +300,10 @@ export async function main(argv) {
 
   const root = process.cwd();
   if (command === 'init') return init(root), 0;
+  if (command === 'compare') {
+    if (positionals.length !== 1) throw new UsageError('compare needs one commit or branch, like `tidyagents compare main`');
+    return compare(positionals[0], opts, root), 0;
+  }
 
   const results = lintTargets(positionals, root);
   if (!results.length && !(['check', 'cost'].includes(command) && opts.format === 'json')) {

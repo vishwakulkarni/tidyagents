@@ -127,6 +127,7 @@ done
 tidyagents              # score every agent file and list issues
 tidyagents fix          # show a diff of safe fixes, ask, then apply
 tidyagents cost         # estimate what your agent files cost the team
+tidyagents compare main # show how scores changed since a branch or commit
 tidyagents badge        # print a README badge for your score
 tidyagents init         # create a starter AGENTS.md
 ```
@@ -144,6 +145,7 @@ You can pass specific files, e.g. `npx tidyagents CLAUDE.md`. With no files, it 
 | `--min-score <n>` | Exit with code 1 if the score is below `n` |
 | `--json` | Print check results as JSON |
 | `--format github` | Also print GitHub Actions annotations, so issues show inline on the PR |
+| `--format markdown` | `compare`: print the result as a pull request comment |
 | `-y, --yes` | Apply fixes without the prompt |
 | `--devs <n>` | `cost`: people on the team (default 10) |
 | `--sessions <n>` | `cost`: agent sessions per person per day (default 10) |
@@ -235,6 +237,23 @@ jobs:
 ```
 
 The action runs on the runner's own Node with no install step, and issues show up as inline annotations on the PR's changed files. On any other CI, run `npx -y tidyagents --min-score 80`.
+
+### Comment with the score change
+
+Add `comment: true` and the permission to write it, and each pull request that affects agent files gets one comment, updated on every push:
+
+```yaml
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: vishwakulkarni/tidyagents@v1
+        with:
+          comment: true
+```
+
+It shows each file's score before and after, the tokens added or removed, and the new issues. Pull requests that change nothing for agent files get no comment. GitHub gives pull requests from forks a read-only token, so for those the comparison is only in the job summary. The comment is posted by GitHub's own `gh` CLI; `tidyagents` itself still makes no network calls.
 
 ## Use as a pre-commit hook
 
