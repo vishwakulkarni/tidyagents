@@ -126,6 +126,7 @@ done
 ```bash
 tidyagents              # score every agent file and list issues
 tidyagents fix          # show a diff of safe fixes, ask, then apply
+tidyagents cost         # estimate what your agent files cost the team
 tidyagents badge        # print a README badge for your score
 tidyagents init         # create a starter AGENTS.md
 ```
@@ -144,6 +145,39 @@ You can pass specific files, e.g. `npx tidyagents CLAUDE.md`. With no files, it 
 | `--json` | Print check results as JSON |
 | `--format github` | Also print GitHub Actions annotations, so issues show inline on the PR |
 | `-y, --yes` | Apply fixes without the prompt |
+| `--devs <n>` | `cost`: people on the team (default 10) |
+| `--sessions <n>` | `cost`: agent sessions per person per day (default 10) |
+| `--price <usd>` | `cost`: dollars per million input tokens (default 2, Claude Sonnet 5.6 in December 2026) |
+
+### What your agent files cost
+
+```bash
+tidyagents cost --devs 50 --sessions 10 --price 2
+```
+
+```
+Loaded every session
+  CLAUDE.md                          4,000 tokens   $0.0080 per load      $84.00 per month
+  .claude/rules/style.md               600 tokens   $0.0012 per load      $12.60 per month
+
+Loaded only when used  (not in the team total)
+  .claude/skills/deploy/SKILL.md     1,800 tokens   $0.0036 per load
+  packages/web/CLAUDE.md               900 tokens   $0.0018 per load
+
+Team estimate: $96.60 per month  ·  48,300,000 tokens
+50 people × 10 sessions a day × 21 work days, at $2 per million input tokens.
+Counts one load per session. Later turns re-read these files, so real spend is usually higher.
+Each tool reads only its own files. To price one tool, name every file it loads: tidyagents cost CLAUDE.md AGENTS.md
+```
+
+It is an estimate, and usually a low one:
+
+- Tokens are counted as characters divided by 4, and prices change, so pass your own model's input rate with `--price`.
+- Each session counts one load at the full input rate over 21 work days a month. Later turns re-read the files, usually at a cheaper cached rate, which adds to the real bill.
+- Skills, scoped rules and agent files in subfolders load only when used, so they get a price per load and stay out of the team total.
+- The total adds up every always-loaded file, but each tool reads only its own. To price one tool, name every file it loads, including an `AGENTS.md` that `CLAUDE.md` imports: `tidyagents cost CLAUDE.md AGENTS.md`.
+
+Add `--json` to feed the numbers into a dashboard.
 
 ## What it checks
 

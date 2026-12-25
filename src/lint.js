@@ -466,7 +466,7 @@ export function lintText(text, { fileDir, root, scripts, onDemand = false, skill
   const kept = suppress(issues, lines, fencedLines(lines));
   kept.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
   const score = Math.max(0, 100 - kept.reduce((sum, issue) => sum + PENALTY[issue.severity], 0));
-  return { tokens, score, issues: kept };
+  return { tokens, score, issues: kept, onDemand: onDemand || scoped };
 }
 
 // Rule files load only for matching paths (Claude `paths`, Cursor `globs`, Copilot
