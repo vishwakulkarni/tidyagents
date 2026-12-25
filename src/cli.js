@@ -6,13 +6,14 @@ import {
   lintRepo, lintOptions, lintText, applyFixes, overallScore, badgeMarkdown, readScripts,
 } from './lint.js';
 
-const COMMANDS = new Set(['check', 'fix', 'badge', 'init']);
+const COMMANDS = new Set(['check', 'fix', 'cost', 'badge', 'init']);
 
 const HELP = `tidyagents: lint and tidy AI agent instruction files
 
 Usage
   tidyagents [check] [files...]   Score files and list issues (default)
   tidyagents fix [files...]       Show a diff of safe fixes, then apply them
+  tidyagents cost [files...]      Estimate what the files cost your team in tokens
   tidyagents badge                Print README badge markdown for your score
   tidyagents init                 Create a starter AGENTS.md
 
@@ -21,6 +22,9 @@ Options
   --json            Print check results as JSON
   --format <name>   text (default), json, or github (inline PR annotations)
   -y, --yes         Apply fixes without asking
+  --devs <n>        cost: people on the team (default 10)
+  --sessions <n>    cost: agent sessions per person per day (default 10)
+  --price <usd>     cost: dollars per million input tokens (default 2)
   -h, --help        Show this help
   -v, --version     Show version
 
@@ -92,6 +96,65 @@ function check(results, opts) {
     console.log(`\nScore: ${scoreColor(score)(`${score}/100`)}${fixable ? `  ·  ${fixable} fixable, run ${bold('tidyagents fix')}` : ''}`);
   }
   return score;
+}
+
+const WORK_DAYS = 21;
+
+// Files at the root or in a root tool folder (`.claude/rules/x.md`) load in every session. Skills and
+// scoped rules load when used, and files in subfolders when an agent works there.
+function loadsEverySession(r, root) {
+  const path = relative(root, resolve(r.path)).split('\\').join('/');
+  return !r.onDemand && (!path.includes('/') || path.startsWith('.'));
+}
+
+// Prices one load per session at the full input rate. Later turns re-read the file, usually at a
+// cheaper cached rate, so real spend is usually higher.
+function cost(results, opts, root) {
+  const { devs, sessions, price } = opts;
+  const dollars = (tokens) => (tokens * price) / 1e6;
+  const loadsPerMonth = devs * sessions * WORK_DAYS;
+  const files = results
+    .map((r) => {
+      const everySession = loadsEverySession(r, root);
+      return {
+        file: r.file, tokens: r.tokens, everySession,
+        usdPerLoad: dollars(r.tokens),
+        // Nobody can say how often an on-demand file is used, so it gets no monthly figure.
+        teamUsdPerMonth: everySession ? dollars(r.tokens * loadsPerMonth) : null,
+      };
+    })
+    .sort((a, b) => b.tokens - a.tokens);
+  const always = files.filter((f) => f.everySession);
+  const tokens = always.reduce((n, f) => n + f.tokens, 0);
+  const total = {
+    tokensPerSession: tokens, usdPerSession: dollars(tokens),
+    teamTokensPerMonth: tokens * loadsPerMonth, teamUsdPerMonth: dollars(tokens * loadsPerMonth),
+  };
+
+  if (opts.format === 'json') {
+    const assumptions = { devs, sessionsPerDay: sessions, workDaysPerMonth: WORK_DAYS, usdPerMillionTokens: price };
+    console.log(JSON.stringify({ assumptions, total, files }, null, 2));
+    return;
+  }
+
+  const num = (n) => n.toLocaleString('en-US');
+  const usd = (n, digits) => `$${n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+  const width = Math.max(...files.map((f) => f.file.length));
+  const row = (f) => `  ${f.file.padEnd(width)}  ${num(f.tokens).padStart(8)} tokens  ${usd(f.usdPerLoad, 4).padStart(8)} per load`;
+
+  if (always.length) {
+    console.log(`\n${bold('Loaded every session')}`);
+    for (const f of always) console.log(`${row(f)}  ${usd(f.teamUsdPerMonth, 2).padStart(10)} per month`);
+  }
+  const onDemand = files.filter((f) => !f.everySession);
+  if (onDemand.length) {
+    console.log(`\n${bold('Loaded only when used')}  ${dim('(not in the team total)')}`);
+    for (const f of onDemand) console.log(row(f));
+  }
+  console.log(`\nTeam estimate: ${bold(`${usd(total.teamUsdPerMonth, 2)} per month`)}  ·  ${num(total.teamTokensPerMonth)} tokens`);
+  console.log(dim(`${num(devs)} people × ${num(sessions)} sessions a day × ${WORK_DAYS} work days, at $${price} per million input tokens.`));
+  console.log(dim('Counts one load per session. Later turns re-read these files, so real spend is usually higher.'));
+  if (always.length > 1) console.log(dim('Each tool reads only its own files. To price one tool, name every file it loads: tidyagents cost CLAUDE.md AGENTS.md'));
 }
 
 async function confirm(question) {
@@ -187,6 +250,9 @@ export async function main(argv) {
       json: { type: 'boolean' },
       format: { type: 'string', default: 'text' },
       yes: { type: 'boolean', short: 'y' },
+      devs: { type: 'string', default: '10' },
+      sessions: { type: 'string', default: '10' },
+      price: { type: 'string', default: '2' }, // Claude Sonnet 5.6 input, December 2026
       help: { type: 'boolean', short: 'h' },
       version: { type: 'boolean', short: 'v' },
     },
@@ -205,16 +271,23 @@ export async function main(argv) {
   const minScore = opts['min-score'] === undefined ? null : Number(opts['min-score']);
   if (minScore !== null && !(minScore >= 0 && minScore <= 100)) throw new UsageError('--min-score must be a number from 0 to 100');
 
+  for (const name of ['devs', 'sessions', 'price']) {
+    const value = Number(opts[name]);
+    if (!(value > 0 && Number.isFinite(value))) throw new UsageError(`--${name} must be a number above 0`);
+    opts[name] = value;
+  }
+
   const root = process.cwd();
   if (command === 'init') return init(root), 0;
 
   const results = lintTargets(positionals, root);
-  if (!results.length && !(command === 'check' && opts.format === 'json')) {
+  if (!results.length && !(['check', 'cost'].includes(command) && opts.format === 'json')) {
     console.log(`No agent instruction files found. Run ${bold('tidyagents init')} to create one.`);
     return command === 'badge' ? 1 : 0;
   }
 
   if (command === 'badge') return console.log(badgeMarkdown(overallScore(results))), 0;
+  if (command === 'cost') return cost(results, opts, root), 0;
   if (command === 'fix') return await fix(results, opts, root), 0;
 
   const score = check(results, opts);

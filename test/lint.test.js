@@ -499,3 +499,36 @@ test('the VS Code extension and Orca plugin carry the CLI version, since one tag
   assert.equal(version('vscode/package.json'), version('package.json'));
   assert.equal(version('orca-plugin.json'), version('package.json'));
 });
+
+test('cli: cost prices always-loaded files for the team and leaves on-demand ones out of the total', () => {
+  const root = tempRepo({
+    'CLAUDE.md': 'a'.repeat(4000),
+    '.claude/rules/always.md': 'a'.repeat(400),
+    '.claude/rules/api.md': `---\npaths: src/**\n---\n${'a'.repeat(400)}`,
+    '.claude/skills/x/SKILL.md': SKILL_FM,
+    'packages/web/CLAUDE.md': 'a'.repeat(800),
+  });
+  const { assumptions, total, files } = JSON.parse(cli(root, 'cost', '--devs', '50', '--sessions', '10', '--price', '4', '--json').stdout);
+  assert.deepEqual(assumptions, { devs: 50, sessionsPerDay: 10, workDaysPerMonth: 21, usdPerMillionTokens: 4 });
+  assert.deepEqual(files.filter((f) => f.everySession).map((f) => f.file), ['CLAUDE.md', '.claude/rules/always.md']);
+  assert.ok(files.filter((f) => !f.everySession).every((f) => f.teamUsdPerMonth === null));
+  // 1,100 tokens × 50 people × 10 sessions × 21 days = 11.55M tokens, at $4 per million.
+  assert.equal(total.tokensPerSession, 1100);
+  assert.equal(total.teamTokensPerMonth, 11_550_000);
+  assert.equal(total.teamUsdPerMonth.toFixed(2), '46.20');
+
+  const text = cli(root, 'cost', '--devs', '50', '--price', '4').stdout;
+  assert.match(text, /Team estimate: \$46\.20 per month/);
+  assert.match(text, /Loaded only when used/);
+  const one = cli(root, 'cost', './packages/web/CLAUDE.md').stdout;
+  assert.match(one, /Team estimate: \$0\.00/, 'a subfolder file named with ./ is still on demand');
+});
+
+test('cli: cost rejects bad numbers and prints valid JSON when no files are found', () => {
+  const root = tempRepo({ 'CLAUDE.md': '- Run the tests.\n' });
+  for (const args of [['--devs', '0'], ['--sessions', 'many'], ['--price=-1']]) {
+    assert.equal(cli(root, 'cost', ...args).status, 2, args.join(' '));
+  }
+  const empty = JSON.parse(cli(tempRepo({}), 'cost', '--json').stdout);
+  assert.deepEqual([empty.total.teamUsdPerMonth, empty.files], [0, []]);
+});
